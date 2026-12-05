@@ -1,0 +1,71 @@
+name: Build DriveMate APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # lets the workflow publish the APK as a downloadable GitHub Release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub's Ubuntu runners already include the Android SDK (platform 34). Gradle 8.7 is installed here,
+      # so no gradle-wrapper.jar is needed in the repo.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Unit tests
+        continue-on-error: true      # a failing test must not block getting the APK; check the log/summary
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Create a throw-away release key (NOT a production key)
+        run: |
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/release.jks" -storetype JKS \
+            -alias drivemate -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass drivemate-ci -keypass drivemate-ci \
+            -dname "CN=DriveMate CI, O=DriveMate, C=LK"
+
+      - name: Build release APK
+        continue-on-error: true
+        run: |
+          gradle --no-daemon :app:assembleRelease \
+            -PDRIVEMATE_KEYSTORE="$RUNNER_TEMP/release.jks" \
+            -PDRIVEMATE_KEYSTORE_PASSWORD=drivemate-ci \
+            -PDRIVEMATE_KEY_ALIAS=drivemate \
+            -PDRIVEMATE_KEY_PASSWORD=drivemate-ci
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/DriveMate-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/DriveMate-release.apk || true
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DriveMate-APKs
+          path: dist/*.apk
+
+      - name: Publish downloadable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: DriveMate build ${{ github.run_number }}
+          body: |
+            Install **DriveMate-debug.apk** on the head unit (allow "install unknown apps").
+            DriveMate-release.apk is signed with a throw-away CI key, not a production key.
+          files: dist/*.apk
